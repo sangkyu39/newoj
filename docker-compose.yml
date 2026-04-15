@@ -1,0 +1,93 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: oj-postgres
+    environment:
+      POSTGRES_USER: oj
+      POSTGRES_PASSWORD: ojpassword
+      POSTGRES_DB: oj
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    container_name: oj-redis
+
+  backend:
+    build:
+      context: ./backend
+    container_name: oj-backend
+    environment:
+      DATABASE_URL: postgresql+psycopg2://oj:ojpassword@postgres:5432/oj
+      REDIS_URL: redis://redis:6379/0
+      JUDGE_BASE_DIR: /tmp/oj_judge
+      JUDGE_PYTHON_IMAGE: oj-judge-python:latest
+      JUDGE_C_IMAGE: oj-judge-c:latest
+      DOCKER_BINARY: docker
+    ports:
+      - "8001:8000"
+    volumes:
+      - ./backend/app:/app/app
+      - /var/run/docker.sock:/var/run/docker.sock
+      - judge_tmp:/tmp/oj_judge
+    depends_on:
+      - postgres
+      - redis
+      - judge_python_image
+      - judge_c_image
+
+  celery_worker:
+    build:
+      context: ./backend
+    container_name: oj-celery-worker
+    command: celery -A app.tasks.judge_tasks.celery_app worker -Q judge --loglevel=info
+    environment:
+      DATABASE_URL: postgresql+psycopg2://oj:ojpassword@postgres:5432/oj
+      REDIS_URL: redis://redis:6379/0
+      JUDGE_BASE_DIR: /tmp/oj_judge
+      JUDGE_PYTHON_IMAGE: oj-judge-python:latest
+      JUDGE_C_IMAGE: oj-judge-c:latest
+      DOCKER_BINARY: docker
+    volumes:
+      - ./backend/app:/app/app
+      - /var/run/docker.sock:/var/run/docker.sock
+      - judge_tmp:/tmp/oj_judge
+    depends_on:
+      - postgres
+      - redis
+      - judge_python_image
+      - judge_c_image
+
+  frontend:
+    build:
+      context: ./frontend
+    container_name: oj-frontend
+    environment:
+      VITE_API_BASE_URL: http://localhost:8001/api
+    ports:
+      - "5174:5173"
+    volumes:
+      - ./frontend/src:/app/src
+      - ./frontend/index.html:/app/index.html
+      - ./frontend/vite.config.js:/app/vite.config.js
+      - ./frontend/package.json:/app/package.json
+    depends_on:
+      - backend
+
+  judge_python_image:
+    build:
+      context: ./judge_runner
+      dockerfile: Dockerfile.python
+    image: oj-judge-python:latest
+    command: ["sh", "-c", "echo judge python image ready"]
+
+  judge_c_image:
+    build:
+      context: ./judge_runner
+      dockerfile: Dockerfile.c
+    image: oj-judge-c:latest
+    command: ["sh", "-c", "echo judge c image ready"]
+
+volumes:
+  postgres_data:
+  judge_tmp:
