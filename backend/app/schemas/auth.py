@@ -1,17 +1,17 @@
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class UserRegister(BaseModel):
-    username: str = Field(..., min_length=3, max_length=50)
-    email: EmailStr
-    password: str = Field(..., min_length=6)
+    username: str = Field(..., min_length=3, max_length=50, pattern=r"^[A-Za-z0-9_][A-Za-z0-9_-]{2,49}$")
+    nickname: str = Field(..., min_length=2, max_length=50, pattern=r"^[^\r\n\t]{2,50}$")
+    password: str = Field(..., min_length=8, max_length=128)
 
 
 class UserLogin(BaseModel):
-    email: EmailStr
-    password: str
+    username: str = Field(..., min_length=3, max_length=50, pattern=r"^[A-Za-z0-9_][A-Za-z0-9_-]{2,49}$")
+    password: str = Field(..., min_length=1, max_length=128)
 
 
 class TokenResponse(BaseModel):
@@ -24,6 +24,13 @@ class UserRead(BaseModel):
 
     id: int
     username: str
-    email: EmailStr
+    nickname: str
     is_admin: bool
     created_at: datetime
+
+
+class UserAdminUpdate(BaseModel):
+    username: str = Field(..., min_length=3, max_length=50, pattern=r"^[A-Za-z0-9_][A-Za-z0-9_-]{2,49}$")
+    nickname: str = Field(..., min_length=2, max_length=50, pattern=r"^[^\r\n\t]{2,50}$")
+    password: str | None = Field(default=None, min_length=8, max_length=128)
+    is_admin: bool = False

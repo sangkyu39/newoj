@@ -4,11 +4,11 @@ import { useLocation, useNavigate } from "react-router-dom";
 import client from "../api/client";
 import { setStoredUser, setToken } from "../lib/auth";
 
-export default function LoginPage({ onLogin }) {
+export default function LoginPage({ onLogin, embedded = false, redirectTo = null }) {
   const navigate = useNavigate();
   const location = useLocation();
   const [mode, setMode] = useState("login");
-  const [form, setForm] = useState({ username: "", email: "", password: "" });
+  const [form, setForm] = useState({ username: "", nickname: "", password: "" });
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -24,14 +24,14 @@ export default function LoginPage({ onLogin }) {
     try {
       if (mode === "register") {
         await client.post("/auth/register", {
-          username: form.username,
-          email: form.email,
+          username: form.username.trim(),
+          nickname: form.nickname.trim(),
           password: form.password,
         });
       }
 
       const loginResponse = await client.post("/auth/login", {
-        email: form.email,
+        username: form.username.trim(),
         password: form.password,
       });
       setToken(loginResponse.data.access_token);
@@ -40,8 +40,7 @@ export default function LoginPage({ onLogin }) {
       setStoredUser(meResponse.data);
       onLogin(meResponse.data);
 
-      const redirectTo = location.state?.from || "/";
-      navigate(redirectTo, { replace: true });
+      navigate(redirectTo || location.state?.from || "/", { replace: true });
     } catch (err) {
       setError(err.response?.data?.detail || "Authentication failed");
     } finally {
@@ -49,40 +48,46 @@ export default function LoginPage({ onLogin }) {
     }
   }
 
-  return (
-    <div className="page">
-      <section className="auth-card">
-        <h1 className="section-title">{mode === "login" ? "로그인" : "회원가입"}</h1>
-        <p className="muted">문제 제출은 로그인 후 가능하고, 문제 생성과 수정은 관리자만 가능합니다.</p>
-        <form className="form-grid" onSubmit={handleSubmit}>
-          {mode === "register" && (
-            <label>
-              <span className="label">사용자명</span>
-              <input className="input" value={form.username} onChange={(e) => updateField("username", e.target.value)} />
-            </label>
-          )}
+  const content = (
+    <section className="auth-card">
+      <h1 className="section-title">{mode === "login" ? "로그인" : "회원가입"}</h1>
+      <p className="muted">아이디, 닉네임, 비밀번호를 입력해 계정을 만들고 바로 로그인할 수 있습니다.</p>
+
+      <form className="form-grid" onSubmit={handleSubmit}>
+        <label>
+          <span className="label">아이디</span>
+          <input className="input" value={form.username} onChange={(event) => updateField("username", event.target.value)} />
+        </label>
+
+        {mode === "register" && (
           <label>
-            <span className="label">이메일</span>
-            <input className="input" type="email" value={form.email} onChange={(e) => updateField("email", e.target.value)} />
+            <span className="label">닉네임</span>
+            <input className="input" value={form.nickname} onChange={(event) => updateField("nickname", event.target.value)} />
           </label>
-          <label>
-            <span className="label">비밀번호</span>
-            <input className="input" type="password" value={form.password} onChange={(e) => updateField("password", e.target.value)} />
-          </label>
-          {error && <p className="error-text">{error}</p>}
-          <div className="button-row">
-            <button className="btn primary" type="submit" disabled={loading}>
-              {loading ? "처리 중..." : mode === "login" ? "로그인" : "회원가입 후 로그인"}
-            </button>
-            <button className="btn" type="button" onClick={() => setMode((prev) => (prev === "login" ? "register" : "login"))}>
-              {mode === "login" ? "회원가입" : "로그인으로 전환"}
-            </button>
-          </div>
-        </form>
-        <div className="notice" style={{ marginTop: 16 }}>
-          기본 관리자 계정: <strong>demo@example.com</strong> / <strong>admin1234</strong>
+        )}
+
+        <label>
+          <span className="label">비밀번호</span>
+          <input className="input" type="password" value={form.password} onChange={(event) => updateField("password", event.target.value)} />
+        </label>
+
+        {error && <p className="error-text">{error}</p>}
+
+        <div className="button-row">
+          <button className="btn primary" type="submit" disabled={loading}>
+            {loading ? "처리 중..." : mode === "login" ? "로그인" : "회원가입 후 로그인"}
+          </button>
+          <button className="btn" type="button" onClick={() => setMode((prev) => (prev === "login" ? "register" : "login"))}>
+            {mode === "login" ? "회원가입" : "로그인으로 전환"}
+          </button>
         </div>
-      </section>
-    </div>
+      </form>
+    </section>
   );
+
+  if (embedded) {
+    return content;
+  }
+
+  return <div className="page">{content}</div>;
 }

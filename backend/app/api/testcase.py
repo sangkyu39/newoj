@@ -6,6 +6,7 @@ from openpyxl import Workbook, load_workbook
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_admin_user
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.models.problem import Problem
 from app.models.testcase import TestCase
@@ -14,6 +15,7 @@ from app.schemas.testcase import TestCaseBulkCreateItem, TestCaseBulkCreateResul
 
 router = APIRouter(prefix="/problems/{problem_id}/testcases", tags=["testcases"])
 template_router = APIRouter(prefix="/testcase-templates", tags=["testcases"])
+settings = get_settings()
 
 TEMPLATE_HEADERS = ["case_name", "input_data", "output_data", "is_public"]
 TEMPLATE_ROWS = [
@@ -137,7 +139,11 @@ def create_testcase(
 
 
 @router.get("", response_model=list[TestCaseRead])
-def list_testcases(problem_id: int, db: Session = Depends(get_db)) -> list[TestCase]:
+def list_testcases(
+    problem_id: int,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_admin_user),
+) -> list[TestCase]:
     _validate_problem(db, problem_id)
     return db.query(TestCase).filter(TestCase.problem_id == problem_id).order_by(TestCase.id.asc()).all()
 
@@ -155,6 +161,8 @@ async def bulk_upload_testcases(
     content = await file.read()
     if not content:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded file is empty")
+    if len(content) > settings.max_bulk_upload_bytes:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded file is too large")
 
     if filename.endswith(".csv"):
         rows = _parse_csv_rows(content)

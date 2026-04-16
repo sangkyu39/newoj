@@ -1,24 +1,25 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 
 import client from "../api/client";
 import CodeEditor from "../components/CodeEditor";
+import LoginPage from "./LoginPage";
 
-const defaultCode = {
-  python: "a, b = map(int, input().split())\nprint(a + b)\n",
-  c: "#include <stdio.h>\n\nint main(void) {\n    int a, b;\n    scanf(\"%d %d\", &a, &b);\n    printf(\"%d\\n\", a + b);\n    return 0;\n}\n",
-};
-
-export default function ProblemDetailPage({ currentUser }) {
+export default function ProblemDetailPage({ currentUser, onLogin }) {
   const { problemId } = useParams();
+  const location = useLocation();
   const navigate = useNavigate();
   const [problem, setProblem] = useState(null);
   const [language, setLanguage] = useState("python");
-  const [sourceCode, setSourceCode] = useState(defaultCode.python);
+  const [sourceCode, setSourceCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
+    setLanguage("python");
+    setSourceCode("");
+    setError("");
+
     async function fetchProblem() {
       try {
         const response = await client.get(`/problems/${problemId}`);
@@ -31,13 +32,35 @@ export default function ProblemDetailPage({ currentUser }) {
     fetchProblem();
   }, [problemId]);
 
+  useEffect(() => {
+    const prefill = location.state?.prefillSubmission;
+    if (!prefill) {
+      return;
+    }
+
+    if (prefill.language === "python" || prefill.language === "c") {
+      setLanguage(prefill.language);
+    }
+    if (typeof prefill.source_code === "string") {
+      setSourceCode(prefill.source_code);
+    }
+  }, [location.state]);
+
   function handleLanguageChange(nextLanguage) {
     setLanguage(nextLanguage);
-    setSourceCode(defaultCode[nextLanguage]);
+  }
+
+  function handleSourceCodeChange(nextCode) {
+    setSourceCode(nextCode);
   }
 
   async function handleSubmit(event) {
     event.preventDefault();
+    if (!currentUser) {
+      navigate("/login", { state: { from: `/problems/${problemId}` } });
+      return;
+    }
+
     setSubmitting(true);
     setError("");
 
@@ -137,31 +160,34 @@ export default function ProblemDetailPage({ currentUser }) {
         </section>
 
         <section className="submit-panel">
-          <h2 style={{ marginTop: 0, fontSize: 24, marginBottom: 14 }}>코드 제출</h2>
-          <form onSubmit={handleSubmit}>
-            <div className="form-grid two" style={{ marginBottom: 14 }}>
-              <label>
-                <span className="label">언어</span>
-                <select className="select" value={language} onChange={(event) => handleLanguageChange(event.target.value)}>
-                  <option value="python">Python</option>
-                  <option value="c">C</option>
-                </select>
-              </label>
-              <div className="notice" style={{ alignSelf: "end" }}>
-                로그인 없이도 제출할 수 있습니다. 관리자 기능만 로그인이 필요합니다.
-              </div>
-            </div>
+          {currentUser ? (
+            <>
+              <h2 style={{ marginTop: 0, fontSize: 24, marginBottom: 14 }}>코드 제출</h2>
+              <form onSubmit={handleSubmit}>
+                <div className="form-grid two" style={{ marginBottom: 14 }}>
+                  <label>
+                    <span className="label">언어</span>
+                    <select className="select" value={language} onChange={(event) => handleLanguageChange(event.target.value)}>
+                      <option value="python">Python</option>
+                      <option value="c">C</option>
+                    </select>
+                  </label>
+                </div>
 
-            <CodeEditor value={sourceCode} onChange={setSourceCode} language={language} />
+                <CodeEditor value={sourceCode} onChange={handleSourceCodeChange} language={language} />
 
-            {error && <p className="error-text">{error}</p>}
+                {error && <p className="error-text">{error}</p>}
 
-            <div className="button-row" style={{ marginTop: 16 }}>
-              <button className="btn primary" type="submit" disabled={submitting}>
-                {submitting ? "제출 중..." : "제출"}
-              </button>
-            </div>
-          </form>
+                <div className="button-row" style={{ marginTop: 16 }}>
+                  <button className="btn primary" type="submit" disabled={submitting}>
+                    {submitting ? "제출 중..." : "제출"}
+                  </button>
+                </div>
+              </form>
+            </>
+          ) : (
+            <LoginPage onLogin={onLogin} embedded redirectTo={`/problems/${problemId}`} />
+          )}
         </section>
       </div>
     </div>

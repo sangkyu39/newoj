@@ -12,17 +12,17 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 @router.post("/register", response_model=UserRead, status_code=status.HTTP_201_CREATED)
 def register(payload: UserRegister, db: Session = Depends(get_db)) -> User:
-    email_exists = db.query(User).filter(User.email == payload.email).first()
-    if email_exists:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Email already registered")
+    username = payload.username.strip()
+    nickname = payload.nickname.strip()
 
-    username_exists = db.query(User).filter(User.username == payload.username).first()
+    username_exists = db.query(User).filter(User.username == username).first()
     if username_exists:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Username already taken")
 
     user = User(
-        username=payload.username,
-        email=payload.email,
+        username=username,
+        nickname=nickname,
+        email=f"{username}@oj.local",
         password_hash=hash_password(payload.password),
         is_admin=False,
     )
@@ -34,9 +34,9 @@ def register(payload: UserRegister, db: Session = Depends(get_db)) -> User:
 
 @router.post("/login", response_model=TokenResponse)
 def login(payload: UserLogin, db: Session = Depends(get_db)) -> TokenResponse:
-    user = db.query(User).filter(User.email == payload.email).first()
+    user = db.query(User).filter(User.username == payload.username.strip()).first()
     if not user or not verify_password(payload.password, user.password_hash):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid username or password")
     return TokenResponse(access_token=create_access_token(str(user.id)))
 
 

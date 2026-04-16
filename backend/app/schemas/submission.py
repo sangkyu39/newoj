@@ -8,7 +8,7 @@ from app.models.submission import SubmissionLanguage, SubmissionStatus
 class SubmissionCreate(BaseModel):
     problem_id: int
     language: SubmissionLanguage
-    source_code: str = Field(..., min_length=1)
+    source_code: str = Field(..., min_length=1, max_length=100_000)
 
 
 class SubmissionRead(BaseModel):
@@ -16,7 +16,10 @@ class SubmissionRead(BaseModel):
 
     id: int
     problem_id: int
+    problem_title: str | None = None
     user_id: int
+    username: str | None = None
+    user_nickname: str | None = None
     language: SubmissionLanguage
     source_code: str
     status: SubmissionStatus
@@ -28,3 +31,10 @@ class SubmissionRead(BaseModel):
     score: int
     created_at: datetime
     updated_at: datetime
+
+
+class SubmissionListResponse(BaseModel):
+    items: list[SubmissionRead]
+    total: int
+    page: int
+    page_size: int

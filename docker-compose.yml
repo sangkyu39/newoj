@@ -18,8 +18,14 @@ services:
       context: ./backend
     container_name: oj-backend
     environment:
+      DEBUG: "true"
       DATABASE_URL: postgresql+psycopg2://oj:ojpassword@postgres:5432/oj
       REDIS_URL: redis://redis:6379/0
+      CORS_ORIGINS: http://localhost:5174,http://localhost:5173
+      SECRET_KEY: local-development-secret-change-before-deploy
+      DEFAULT_USER_EMAIL: admin@oj.local
+      DEFAULT_USER_USERNAME: admin
+      DEFAULT_ADMIN_PASSWORD: admin
       JUDGE_BASE_DIR: /tmp/oj_judge
       JUDGE_PYTHON_IMAGE: oj-judge-python:latest
       JUDGE_C_IMAGE: oj-judge-c:latest
@@ -42,8 +48,14 @@ services:
     container_name: oj-celery-worker
     command: celery -A app.tasks.judge_tasks.celery_app worker -Q judge --loglevel=info
     environment:
+      DEBUG: "true"
       DATABASE_URL: postgresql+psycopg2://oj:ojpassword@postgres:5432/oj
       REDIS_URL: redis://redis:6379/0
+      CORS_ORIGINS: http://localhost:5174,http://localhost:5173
+      SECRET_KEY: local-development-secret-change-before-deploy
+      DEFAULT_USER_EMAIL: admin@oj.local
+      DEFAULT_USER_USERNAME: admin
+      DEFAULT_ADMIN_PASSWORD: admin
       JUDGE_BASE_DIR: /tmp/oj_judge
       JUDGE_PYTHON_IMAGE: oj-judge-python:latest
       JUDGE_C_IMAGE: oj-judge-c:latest

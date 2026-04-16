@@ -1,11 +1,11 @@
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class TestCaseBase(BaseModel):
-    input_data: str
-    output_data: str
+    input_data: str = Field(..., max_length=20_000)
+    output_data: str = Field(..., max_length=20_000)
     is_public: bool = False
 
 

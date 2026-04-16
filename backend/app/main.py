@@ -1,10 +1,13 @@
-from sqlalchemy import text
 from contextlib import asynccontextmanager
+
+from sqlalchemy import text
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from sqlalchemy.orm import Session
 
+from app.api.admin import router as admin_router
 from app.api.problem import router as problem_router
 from app.api.auth import router as auth_router
 from app.api.submission import router as submission_router
@@ -18,13 +21,36 @@ from app.models import Problem, Submission, TestCase, User
 settings = get_settings()
 
 
+def get_cors_origins() -> list[str]:
+    if settings.cors_origins.strip():
+        return [origin.strip() for origin in settings.cors_origins.split(",") if origin.strip()]
+    if settings.debug:
+        return ["http://localhost:5173", "http://localhost:5174"]
+    return []
+
+
+def get_allowed_hosts() -> list[str]:
+    if settings.allowed_hosts.strip():
+        return [host.strip() for host in settings.allowed_hosts.split(",") if host.strip()]
+    if settings.debug:
+        return ["localhost", "127.0.0.1", "[::1]"]
+    return []
+
+
+def validate_runtime_settings() -> None:
+    if not settings.debug and settings.secret_key == "change-this-in-production":
+        raise RuntimeError("SECRET_KEY must be changed before production deployment")
+
+
 def run_bootstrap_migrations() -> None:
     statements = [
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash VARCHAR(255) NOT NULL DEFAULT ''",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS nickname VARCHAR(50) NOT NULL DEFAULT ''",
         "ALTER TABLE submissions ADD COLUMN IF NOT EXISTS passed_testcases INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE submissions ADD COLUMN IF NOT EXISTS total_testcases INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE submissions ADD COLUMN IF NOT EXISTS score INTEGER NOT NULL DEFAULT 0",
+        "UPDATE users SET nickname = username WHERE nickname = ''",
     ]
     with engine.begin() as connection:
         for statement in statements:
@@ -32,34 +58,35 @@ def run_bootstrap_migrations() -> None:
 
 
 def seed_users() -> None:
+    if not settings.default_user_username or not settings.default_admin_password or not settings.default_user_email:
+        return
+
     db: Session = SessionLocal()
     try:
-        existing_user = db.query(User).filter(User.email == settings.default_user_email).first()
-        if existing_user:
-            if not existing_user.password_hash:
-                existing_user.password_hash = hash_password(settings.default_admin_password)
-            existing_user.is_admin = True
-            db.add(existing_user)
-        else:
-            db.add(
-                User(
-                    username=settings.default_user_username,
-                    email=settings.default_user_email,
-                    password_hash=hash_password(settings.default_admin_password),
-                    is_admin=True,
-                )
+        existing_admin = (
+            db.query(User)
+            .filter(
+                User.is_admin.is_(True)
             )
+            .order_by(User.id.asc())
+            .first()
+        )
+        if existing_admin:
+            return
 
-        guest_user = db.query(User).filter(User.email == "guest@example.com").first()
-        if not guest_user:
-            db.add(
-                User(
-                    username="guest",
-                    email="guest@example.com",
-                    password_hash="",
-                    is_admin=False,
-                )
+        duplicate_user = db.query(User).filter(User.username == settings.default_user_username).first()
+        if duplicate_user:
+            return
+
+        db.add(
+            User(
+                username=settings.default_user_username,
+                nickname=settings.default_user_username,
+                email=settings.default_user_email,
+                password_hash=hash_password(settings.default_admin_password),
+                is_admin=True,
             )
+        )
         db.commit()
     finally:
         db.close()
@@ -67,6 +94,7 @@ def seed_users() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    validate_runtime_settings()
     Base.metadata.create_all(bind=engine)
     run_bootstrap_migrations()
     seed_users()
@@ -77,13 +105,29 @@ app = FastAPI(title=settings.app_name, debug=settings.debug, lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=get_cors_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
+allowed_hosts = get_allowed_hosts()
+if allowed_hosts:
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
+
+
+@app.middleware("http")
+async def add_security_headers(request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "same-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Content-Security-Policy"] = "default-src 'self'; connect-src 'self' http: https:; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; font-src 'self' data:;"
+    return response
+
 app.include_router(problem_router, prefix=settings.api_prefix)
+app.include_router(admin_router, prefix=settings.api_prefix)
 app.include_router(auth_router, prefix=settings.api_prefix)
 app.include_router(testcase_router, prefix=settings.api_prefix)
 app.include_router(testcase_template_router, prefix=settings.api_prefix)

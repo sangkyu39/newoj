@@ -1,11 +1,11 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import get_current_admin_user
 from app.core.database import get_db
 from app.models.problem import Problem
 from app.models.user import User
-from app.schemas.problem import ProblemCreate, ProblemListItem, ProblemRead, ProblemUpdate
+from app.schemas.problem import ProblemCreate, ProblemListResponse, ProblemRead, ProblemUpdate
 
 router = APIRouter(prefix="/problems", tags=["problems"])
 
@@ -23,9 +23,21 @@ def create_problem(
     return problem
 
 
-@router.get("", response_model=list[ProblemListItem])
-def list_problems(db: Session = Depends(get_db)) -> list[Problem]:
-    return db.query(Problem).order_by(Problem.id.desc()).all()
+@router.get("", response_model=ProblemListResponse)
+def list_problems(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    db: Session = Depends(get_db),
+) -> ProblemListResponse:
+    query = db.query(Problem)
+    total = query.count()
+    items = (
+        query.order_by(Problem.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+    return ProblemListResponse(items=items, total=total, page=page, page_size=page_size)
 
 
 @router.get("/{problem_id}", response_model=ProblemRead)

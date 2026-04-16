@@ -53,3 +53,15 @@ class Submission(Base):
 
     problem = relationship("Problem", back_populates="submissions")
     user = relationship("User", back_populates="submissions")
+
+    @property
+    def problem_title(self) -> str | None:
+        return self.problem.title if self.problem else None
+
+    @property
+    def username(self) -> str | None:
+        return self.user.username if self.user else None
+
+    @property
+    def user_nickname(self) -> str | None:
+        return self.user.nickname if self.user else None

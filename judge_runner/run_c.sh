@@ -14,7 +14,7 @@ if [ "$MODE" = "run" ]; then
   if [ ! -x ./main ]; then
     gcc main.c -O2 -std=c11 -o main
   fi
-  /usr/bin/timeout "${TIME_LIMIT_SEC}s" /usr/bin/time -f '\n{"time_ms":%e,"memory_kb":%M}' ./main
+  /usr/bin/timeout "${TIME_LIMIT_SEC}s" /usr/bin/time -f '\n{"time_ms":%e,"memory_kb":%M}' sh -lc './main < /workspace/stdin.txt'
   exit $?
 fi
 

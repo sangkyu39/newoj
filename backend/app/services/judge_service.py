@@ -18,6 +18,25 @@ settings = get_settings()
 docker_client = docker.from_env()
 
 
+def _extract_runtime_meta(stdout_blob: str, stderr_blob: str) -> tuple[str, str, dict]:
+    stdout = stdout_blob.strip()
+    stderr_lines = stderr_blob.splitlines()
+    meta: dict = {}
+
+    if stderr_lines:
+        last_line = stderr_lines[-1].strip()
+        try:
+            parsed_meta = json.loads(last_line)
+            if isinstance(parsed_meta, dict):
+                meta = parsed_meta
+                stderr_lines = stderr_lines[:-1]
+        except json.JSONDecodeError:
+            pass
+
+    stderr = "\n".join(stderr_lines).strip()
+    return stdout, stderr, meta
+
+
 def update_submission_status(
     db: Session,
     submission: Submission,
@@ -58,30 +77,50 @@ def _compile_if_needed(work_dir: Path, language: SubmissionLanguage, problem: Pr
     if language != SubmissionLanguage.c:
         return True, None
 
+    container = None
     try:
-        output = docker_client.containers.run(
+        container = docker_client.containers.create(
             image=settings.judge_c_image,
             command=["/bin/sh", "/runner/run_c.sh", "compile"],
-            remove=True,
             network_disabled=True,
+            security_opt=["no-new-privileges"],
+            cap_drop=["ALL"],
             working_dir="/workspace",
-            volumes={str(work_dir): {"bind": "/workspace", "mode": "rw"}},
             mem_limit=f"{problem.memory_limit_mb}m",
             cpu_period=100000,
             cpu_quota=int(float(settings.judge_cpu_limit) * 100000),
             pids_limit=settings.judge_pids_limit,
             tmpfs={"/tmp": f"size={settings.judge_tmpfs_size}"},
             environment={"TIME_LIMIT_MS": str(problem.time_limit_ms)},
-            stderr=True,
-            stdout=True,
+            user="sandbox",
+            tty=False,
         )
-        _ = output
+
+        archive_stream = BytesIO()
+        with tarfile.open(fileobj=archive_stream, mode="w") as tar:
+            for file_path in work_dir.iterdir():
+                if file_path.is_file():
+                    data = file_path.read_bytes()
+                    tar_info = tarfile.TarInfo(name=file_path.name)
+                    tar_info.size = len(data)
+                    tar_info.mode = 0o644
+                    tar.addfile(tar_info, BytesIO(data))
+        archive_stream.seek(0)
+        container.put_archive("/workspace", archive_stream.read())
+        container.start()
+        result = container.wait(timeout=max((problem.time_limit_ms / 1000) + 5, 10))
+        if int(result["StatusCode"]) != 0:
+            logs = container.logs(stdout=True, stderr=True).decode("utf-8", errors="ignore").strip()
+            return False, logs or "Compilation failed"
         return True, None
-    except ContainerError as exc:
-        detail = exc.stderr.decode("utf-8", errors="ignore").strip() or str(exc)
-        return False, detail
     except (ImageNotFound, DockerException) as exc:
         return False, str(exc)
+    finally:
+        if container is not None:
+            try:
+                container.remove(force=True)
+            except DockerException:
+                pass
 
 
 def _run_container(
@@ -94,10 +133,13 @@ def _run_container(
 ) -> tuple[int, str, str]:
     container = None
     try:
+        (work_dir / "stdin.txt").write_text(stdin_data, encoding="utf-8")
         container = docker_client.containers.create(
             image=image_name,
             command=command,
             network_disabled=True,
+            security_opt=["no-new-privileges"],
+            cap_drop=["ALL"],
             working_dir="/workspace",
             mem_limit=f"{memory_limit_mb}m",
             cpu_period=100000,
@@ -105,7 +147,7 @@ def _run_container(
             pids_limit=settings.judge_pids_limit,
             tmpfs={"/tmp": f"size={settings.judge_tmpfs_size}"},
             environment={"TIME_LIMIT_MS": str(time_limit_ms)},
-            stdin_open=True,
+            user="sandbox",
             tty=False,
         )
         archive_stream = BytesIO()
@@ -120,15 +162,10 @@ def _run_container(
         archive_stream.seek(0)
         container.put_archive("/workspace", archive_stream.read())
         container.start()
-        socket = container.attach_socket(params={"stdin": 1, "stream": 1, "stdout": 1, "stderr": 1})
-        raw_socket = socket._sock
-        raw_socket.sendall(stdin_data.encode("utf-8"))
-        raw_socket.close()
         result = container.wait(timeout=max((time_limit_ms / 1000) + 2, 5))
-        logs = container.logs(stdout=True, stderr=True)
         exit_code = int(result["StatusCode"])
-        stdout = logs.decode("utf-8", errors="ignore")
-        stderr = ""
+        stdout = container.logs(stdout=True, stderr=False).decode("utf-8", errors="ignore")
+        stderr = container.logs(stdout=False, stderr=True).decode("utf-8", errors="ignore")
         return exit_code, stdout, stderr
     finally:
         if container is not None:
@@ -165,24 +202,16 @@ def _execute_testcase(
             "memory_kb": None,
         }
 
-    stderr = stderr.strip()
-    stdout_lines = stdout_blob.splitlines()
-    meta = {}
-    if stdout_lines:
-        last_line = stdout_lines[-1]
-        try:
-            meta = json.loads(last_line)
-            stdout = "\n".join(stdout_lines[:-1]).strip()
-        except json.JSONDecodeError:
-            stdout = stdout_blob.strip()
-    else:
-        stdout = ""
+    stdout, stderr, meta = _extract_runtime_meta(stdout_blob, stderr)
 
     if exit_code == 124:
         return {
             "status": SubmissionStatus.time_limit_exceeded,
             "stdout": stdout,
             "stderr": stderr or "Execution timed out",
+            "input_data": testcase.input_data,
+            "expected_output": testcase.output_data.strip(),
+            "actual_output": stdout.strip(),
             "time_ms": meta.get("time_ms", problem.time_limit_ms),
             "memory_kb": meta.get("memory_kb"),
         }
@@ -193,6 +222,9 @@ def _execute_testcase(
             "status": status,
             "stdout": stdout,
             "stderr": stderr or "Runtime failed",
+            "input_data": testcase.input_data,
+            "expected_output": testcase.output_data.strip(),
+            "actual_output": stdout.strip(),
             "time_ms": meta.get("time_ms"),
             "memory_kb": meta.get("memory_kb"),
         }
@@ -204,6 +236,9 @@ def _execute_testcase(
             "status": SubmissionStatus.wrong_answer,
             "stdout": actual,
             "stderr": stderr,
+            "input_data": testcase.input_data,
+            "expected_output": expected,
+            "actual_output": actual,
             "time_ms": meta.get("time_ms"),
             "memory_kb": meta.get("memory_kb"),
         }
@@ -212,6 +247,9 @@ def _execute_testcase(
         "status": SubmissionStatus.accepted,
         "stdout": actual,
         "stderr": stderr,
+        "input_data": testcase.input_data,
+        "expected_output": expected,
+        "actual_output": actual,
         "time_ms": meta.get("time_ms"),
         "memory_kb": meta.get("memory_kb"),
     }
@@ -277,6 +315,9 @@ def judge_submission(db: Session, submission_id: int) -> Submission:
                 {
                     "testcase_id": testcase.id,
                     "status": case_result["status"].value,
+                    "input_data": case_result.get("input_data"),
+                    "expected_output": case_result.get("expected_output"),
+                    "actual_output": case_result.get("actual_output"),
                     "stderr": case_result.get("stderr"),
                     "stdout": case_result.get("stdout"),
                 }

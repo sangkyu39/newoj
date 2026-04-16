@@ -7,13 +7,13 @@ from app.schemas.testcase import TestCaseRead
 
 class ProblemBase(BaseModel):
     title: str = Field(..., max_length=255)
-    description: str
-    input_description: str
-    output_description: str
+    description: str = Field(..., max_length=100_000)
+    input_description: str = Field(..., max_length=50_000)
+    output_description: str = Field(..., max_length=50_000)
     time_limit_ms: int = Field(default=2000, ge=100, le=10000)
     memory_limit_mb: int = Field(default=256, ge=16, le=1024)
-    sample_input: str
-    sample_output: str
+    sample_input: str = Field(..., max_length=20_000)
+    sample_output: str = Field(..., max_length=20_000)
 
 
 class ProblemCreate(ProblemBase):
@@ -40,3 +40,10 @@ class ProblemRead(ProblemBase):
     id: int
     created_at: datetime
     testcases: list[TestCaseRead] = []
+
+
+class ProblemListResponse(BaseModel):
+    items: list[ProblemListItem]
+    total: int
+    page: int
+    page_size: int
