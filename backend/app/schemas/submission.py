@@ -16,6 +16,7 @@ class SubmissionRead(BaseModel):
 
     id: int
     problem_id: int
+    exam_id: int | None = None
     problem_title: str | None = None
     user_id: int
     username: str | None = None

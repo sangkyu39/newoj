@@ -21,7 +21,8 @@ class Settings(BaseSettings):
     judge_base_dir: str = "/tmp/oj_judge"
     judge_python_image: str = "oj-judge-python:latest"
     judge_c_image: str = "oj-judge-c:latest"
-    docker_binary: str = "docker"
+    judge_broker_url: str = "http://judge-broker:9000"
+    judge_broker_token: str = ""
     judge_cpu_limit: str = "1.0"
     judge_pids_limit: int = 64
     judge_tmpfs_size: str = "64m"

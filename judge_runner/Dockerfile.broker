@@ -1,0 +1,11 @@
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+
+RUN pip install --no-cache-dir docker==7.1.0 \
+    && useradd -r -u 10002 -s /usr/sbin/nologin broker
+
+COPY broker.py /app/broker.py
+
+USER broker
+CMD ["python", "/app/broker.py"]

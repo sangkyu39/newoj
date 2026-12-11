@@ -4,6 +4,7 @@ from sqlalchemy import Boolean, DateTime, Integer, String, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
+from app.models.exam_access import exam_user_access
 
 
 class User(Base):
@@ -18,3 +19,4 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     submissions = relationship("Submission", back_populates="user", cascade="all, delete-orphan")
+    visible_exams = relationship("Exam", secondary=exam_user_access, back_populates="visible_users")

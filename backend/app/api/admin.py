@@ -5,10 +5,11 @@ from app.api.deps import get_current_admin_user
 from app.core.database import get_db
 from app.models.problem import Problem
 from app.core.security import hash_password
-from app.models.submission import Submission
+from app.models.submission import Submission, SubmissionStatus
 from app.models.user import User
 from app.schemas.auth import UserAdminUpdate, UserRead
 from app.schemas.submission import SubmissionListResponse, SubmissionRead
+from app.tasks.judge_tasks import judge_submission_task
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -131,3 +132,33 @@ def delete_submission(
 
     db.delete(submission)
     db.commit()
+
+
+@router.post("/submissions/{submission_id}/rejudge", response_model=SubmissionRead)
+def rejudge_submission(
+    submission_id: int,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_admin_user),
+) -> Submission:
+    submission = (
+        db.query(Submission)
+        .options(joinedload(Submission.problem), joinedload(Submission.user))
+        .filter(Submission.id == submission_id)
+        .first()
+    )
+    if not submission:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Submission not found")
+
+    submission.status = SubmissionStatus.pending
+    submission.result_detail = "Requeued for judging"
+    submission.execution_time_ms = None
+    submission.memory_used_kb = None
+    submission.passed_testcases = 0
+    submission.total_testcases = 0
+    submission.score = 0
+    db.add(submission)
+    db.commit()
+    db.refresh(submission)
+
+    judge_submission_task.delay(submission.id)
+    return submission

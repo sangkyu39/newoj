@@ -11,7 +11,7 @@ function highlight(code, language) {
 
 export default function CodeViewer({ value, language }) {
   return (
-    <div className="editor-shell code-viewer">
+    <div className="editor-shell code-viewer dark-code-viewer">
       <div className="editor-toolbar">
         <span className="editor-badge">{language === "c" ? "C" : "Python"}</span>
       </div>

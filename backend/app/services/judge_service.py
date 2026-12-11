@@ -1,12 +1,12 @@
 import json
 import shutil
 import tempfile
-import tarfile
-from io import BytesIO
+import unicodedata
+import re
+import urllib.error
+import urllib.request
 from pathlib import Path
 
-import docker
-from docker.errors import ContainerError, DockerException, ImageNotFound
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -15,7 +15,57 @@ from app.models.submission import Submission, SubmissionLanguage, SubmissionStat
 from app.models.testcase import TestCase
 
 settings = get_settings()
-docker_client = docker.from_env()
+
+
+class JudgeBrokerError(Exception):
+    """Raised when the judge broker cannot run a job."""
+
+
+def _broker_run(language: SubmissionLanguage, mode: str, work_dir: Path, stdin_data: str,
+                time_limit_ms: int, memory_limit_mb: int) -> tuple[int, str, str]:
+    """Ask the judge broker to run one sandboxed container.
+
+    The worker has no Docker socket; only the broker can start containers, and it
+    applies fixed security options regardless of what is sent here.
+    """
+    source_name = "main.py" if language == SubmissionLanguage.python else "main.c"
+    payload = json.dumps({
+        "language": language.value,
+        "mode": mode,
+        "source": (work_dir / source_name).read_text(encoding="utf-8"),
+        "stdin": stdin_data,
+        "time_limit_ms": int(time_limit_ms),
+        "memory_limit_mb": int(memory_limit_mb),
+    }).encode("utf-8")
+    request = urllib.request.Request(
+        f"{settings.judge_broker_url.rstrip('/')}/run",
+        data=payload,
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {settings.judge_broker_token}"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=max(time_limit_ms / 1000 + 30, 40)) as response:
+            body = json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="ignore")
+        raise JudgeBrokerError(f"judge broker returned {exc.code}: {detail}") from exc
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        raise JudgeBrokerError(f"judge broker unavailable: {exc}") from exc
+    return int(body["exit_code"]), body.get("stdout", ""), body.get("stderr", "")
+
+
+def _normalize_output(text: str) -> str:
+    normalized = unicodedata.normalize("NFKC", text)
+    normalized = normalized.replace("\r\n", "\n").replace("\r", "\n")
+    # remove all kinds of trailing unicode whitespace per-line
+    lines = [re.sub(r"\s+$", "", line) for line in normalized.split("\n")]
+
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+
+    return "\n".join(lines)
 
 
 def _extract_runtime_meta(stdout_blob: str, stderr_blob: str) -> tuple[str, str, dict]:
@@ -77,102 +127,16 @@ def _compile_if_needed(work_dir: Path, language: SubmissionLanguage, problem: Pr
     if language != SubmissionLanguage.c:
         return True, None
 
-    container = None
     try:
-        container = docker_client.containers.create(
-            image=settings.judge_c_image,
-            command=["/bin/sh", "/runner/run_c.sh", "compile"],
-            network_disabled=True,
-            security_opt=["no-new-privileges"],
-            cap_drop=["ALL"],
-            working_dir="/workspace",
-            mem_limit=f"{problem.memory_limit_mb}m",
-            cpu_period=100000,
-            cpu_quota=int(float(settings.judge_cpu_limit) * 100000),
-            pids_limit=settings.judge_pids_limit,
-            tmpfs={"/tmp": f"size={settings.judge_tmpfs_size}"},
-            environment={"TIME_LIMIT_MS": str(problem.time_limit_ms)},
-            user="sandbox",
-            tty=False,
+        exit_code, stdout, stderr = _broker_run(
+            language, "compile", work_dir, "", problem.time_limit_ms, problem.memory_limit_mb
         )
-
-        archive_stream = BytesIO()
-        with tarfile.open(fileobj=archive_stream, mode="w") as tar:
-            for file_path in work_dir.iterdir():
-                if file_path.is_file():
-                    data = file_path.read_bytes()
-                    tar_info = tarfile.TarInfo(name=file_path.name)
-                    tar_info.size = len(data)
-                    tar_info.mode = 0o644
-                    tar.addfile(tar_info, BytesIO(data))
-        archive_stream.seek(0)
-        container.put_archive("/workspace", archive_stream.read())
-        container.start()
-        result = container.wait(timeout=max((problem.time_limit_ms / 1000) + 5, 10))
-        if int(result["StatusCode"]) != 0:
-            logs = container.logs(stdout=True, stderr=True).decode("utf-8", errors="ignore").strip()
-            return False, logs or "Compilation failed"
-        return True, None
-    except (ImageNotFound, DockerException) as exc:
+    except JudgeBrokerError as exc:
         return False, str(exc)
-    finally:
-        if container is not None:
-            try:
-                container.remove(force=True)
-            except DockerException:
-                pass
-
-
-def _run_container(
-    image_name: str,
-    work_dir: Path,
-    command: list[str],
-    stdin_data: str,
-    time_limit_ms: int,
-    memory_limit_mb: int,
-) -> tuple[int, str, str]:
-    container = None
-    try:
-        (work_dir / "stdin.txt").write_text(stdin_data, encoding="utf-8")
-        container = docker_client.containers.create(
-            image=image_name,
-            command=command,
-            network_disabled=True,
-            security_opt=["no-new-privileges"],
-            cap_drop=["ALL"],
-            working_dir="/workspace",
-            mem_limit=f"{memory_limit_mb}m",
-            cpu_period=100000,
-            cpu_quota=int(float(settings.judge_cpu_limit) * 100000),
-            pids_limit=settings.judge_pids_limit,
-            tmpfs={"/tmp": f"size={settings.judge_tmpfs_size}"},
-            environment={"TIME_LIMIT_MS": str(time_limit_ms)},
-            user="sandbox",
-            tty=False,
-        )
-        archive_stream = BytesIO()
-        with tarfile.open(fileobj=archive_stream, mode="w") as tar:
-            for file_path in work_dir.iterdir():
-                if file_path.is_file():
-                    data = file_path.read_bytes()
-                    tar_info = tarfile.TarInfo(name=file_path.name)
-                    tar_info.size = len(data)
-                    tar_info.mode = 0o644
-                    tar.addfile(tar_info, BytesIO(data))
-        archive_stream.seek(0)
-        container.put_archive("/workspace", archive_stream.read())
-        container.start()
-        result = container.wait(timeout=max((time_limit_ms / 1000) + 2, 5))
-        exit_code = int(result["StatusCode"])
-        stdout = container.logs(stdout=True, stderr=False).decode("utf-8", errors="ignore")
-        stderr = container.logs(stdout=False, stderr=True).decode("utf-8", errors="ignore")
-        return exit_code, stdout, stderr
-    finally:
-        if container is not None:
-            try:
-                container.remove(force=True)
-            except DockerException:
-                pass
+    if exit_code != 0:
+        logs = (stdout + stderr).strip()
+        return False, logs or "Compilation failed"
+    return True, None
 
 
 def _execute_testcase(
@@ -181,19 +145,16 @@ def _execute_testcase(
     testcase: TestCase,
     problem: Problem,
 ) -> dict:
-    image_name = settings.judge_python_image if language == SubmissionLanguage.python else settings.judge_c_image
-    runner_script = "/runner/run_python.sh" if language == SubmissionLanguage.python else "/runner/run_c.sh"
-
     try:
-        exit_code, stdout_blob, stderr = _run_container(
-            image_name=image_name,
-            work_dir=work_dir,
-            command=["/bin/sh", runner_script, "run"],
-            stdin_data=testcase.input_data,
-            time_limit_ms=problem.time_limit_ms,
-            memory_limit_mb=problem.memory_limit_mb,
+        exit_code, stdout_blob, stderr = _broker_run(
+            language,
+            "run",
+            work_dir,
+            testcase.input_data,
+            problem.time_limit_ms,
+            problem.memory_limit_mb,
         )
-    except DockerException as exc:
+    except JudgeBrokerError as exc:
         return {
             "status": SubmissionStatus.system_error,
             "stdout": "",
@@ -210,8 +171,8 @@ def _execute_testcase(
             "stdout": stdout,
             "stderr": stderr or "Execution timed out",
             "input_data": testcase.input_data,
-            "expected_output": testcase.output_data.strip(),
-            "actual_output": stdout.strip(),
+            "expected_output": _normalize_output(testcase.output_data),
+            "actual_output": _normalize_output(stdout),
             "time_ms": meta.get("time_ms", problem.time_limit_ms),
             "memory_kb": meta.get("memory_kb"),
         }
@@ -223,14 +184,14 @@ def _execute_testcase(
             "stdout": stdout,
             "stderr": stderr or "Runtime failed",
             "input_data": testcase.input_data,
-            "expected_output": testcase.output_data.strip(),
-            "actual_output": stdout.strip(),
+            "expected_output": _normalize_output(testcase.output_data),
+            "actual_output": _normalize_output(stdout),
             "time_ms": meta.get("time_ms"),
             "memory_kb": meta.get("memory_kb"),
         }
 
-    expected = testcase.output_data.strip()
-    actual = stdout.strip()
+    expected = _normalize_output(testcase.output_data)
+    actual = _normalize_output(stdout)
     if actual != expected:
         return {
             "status": SubmissionStatus.wrong_answer,
@@ -347,7 +308,7 @@ def judge_submission(db: Session, submission_id: int) -> Submission:
             total_testcases=total_testcases,
             score=score,
         )
-    except (DockerException, Exception) as exc:
+    except Exception as exc:
         return update_submission_status(db, submission, SubmissionStatus.system_error, str(exc))
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)

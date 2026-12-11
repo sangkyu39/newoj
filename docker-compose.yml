@@ -1,72 +1,109 @@
+# 비밀값은 같은 폴더의 .env에 있습니다 (git 제외).
+# 네트워크 구조:
+#   NPM ──(compose_default)──► frontend ──(web)──► backend ──(app)──► postgres, redis
+#                                                  celery_worker ─(app)─► postgres, redis
+#                                                  celery_worker ─(judge, 외부 차단)─► judge-broker ─► Docker 소켓
+# 호스트에 여는 포트는 없습니다. Docker 소켓은 judge-broker만 가집니다.
+
+x-app-env: &app-env
+  DEBUG: "false"
+  DATABASE_URL: postgresql+psycopg2://oj:${POSTGRES_PASSWORD}@postgres:5432/oj
+  REDIS_URL: redis://redis:6379/0
+  CORS_ORIGINS: https://sqoj39.duckdns.org
+  ALLOWED_HOSTS: sqoj39.duckdns.org,localhost
+  SECRET_KEY: ${SECRET_KEY}
+  JUDGE_BASE_DIR: /tmp/oj_judge
+  JUDGE_BROKER_URL: http://judge-broker:9000
+  JUDGE_BROKER_TOKEN: ${JUDGE_BROKER_TOKEN}
+
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
 services:
   postgres:
     image: postgres:16-alpine
     container_name: oj-postgres
+    restart: unless-stopped
     environment:
       POSTGRES_USER: oj
-      POSTGRES_PASSWORD: ojpassword
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: oj
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    networks: [app]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U oj -d oj"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   redis:
     image: redis:7-alpine
     container_name: oj-redis
+    restart: unless-stopped
+    networks: [app]
 
   backend:
     build:
       context: ./backend
     container_name: oj-backend
+    restart: unless-stopped
+    <<: *hardening
+    read_only: true
+    tmpfs:
+      - /tmp
     environment:
-      DEBUG: "true"
-      DATABASE_URL: postgresql+psycopg2://oj:ojpassword@postgres:5432/oj
-      REDIS_URL: redis://redis:6379/0
-      CORS_ORIGINS: http://localhost:5174,http://localhost:5173
-      SECRET_KEY: local-development-secret-change-before-deploy
-      DEFAULT_USER_EMAIL: admin@oj.local
-      DEFAULT_USER_USERNAME: admin
-      DEFAULT_ADMIN_PASSWORD: admin
-      JUDGE_BASE_DIR: /tmp/oj_judge
-      JUDGE_PYTHON_IMAGE: oj-judge-python:latest
-      JUDGE_C_IMAGE: oj-judge-c:latest
-      DOCKER_BINARY: docker
-    ports:
-      - "8001:8000"
-    volumes:
-      - ./backend/app:/app/app
-      - /var/run/docker.sock:/var/run/docker.sock
-      - judge_tmp:/tmp/oj_judge
+      <<: *app-env
+    networks: [app, web]
     depends_on:
-      - postgres
-      - redis
-      - judge_python_image
-      - judge_c_image
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
 
   celery_worker:
     build:
       context: ./backend
     container_name: oj-celery-worker
-    command: celery -A app.tasks.judge_tasks.celery_app worker -Q judge --loglevel=info
+    restart: unless-stopped
+    <<: *hardening
+    read_only: true
+    tmpfs:
+      - /tmp
+    command: celery -A app.tasks.judge_tasks.celery_app worker -Q judge --loglevel=info --concurrency=4
     environment:
-      DEBUG: "true"
-      DATABASE_URL: postgresql+psycopg2://oj:ojpassword@postgres:5432/oj
-      REDIS_URL: redis://redis:6379/0
-      CORS_ORIGINS: http://localhost:5174,http://localhost:5173
-      SECRET_KEY: local-development-secret-change-before-deploy
-      DEFAULT_USER_EMAIL: admin@oj.local
-      DEFAULT_USER_USERNAME: admin
-      DEFAULT_ADMIN_PASSWORD: admin
-      JUDGE_BASE_DIR: /tmp/oj_judge
+      <<: *app-env
+    networks: [app, judge]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      judge-broker:
+        condition: service_started
+
+  judge-broker:
+    build:
+      context: ./judge_runner
+      dockerfile: Dockerfile.broker
+    container_name: oj-judge-broker
+    restart: unless-stopped
+    <<: *hardening
+    read_only: true
+    group_add:
+      - "${DOCKER_GID}"
+    environment:
+      JUDGE_BROKER_TOKEN: ${JUDGE_BROKER_TOKEN}
       JUDGE_PYTHON_IMAGE: oj-judge-python:latest
       JUDGE_C_IMAGE: oj-judge-c:latest
-      DOCKER_BINARY: docker
+      JUDGE_MAX_PARALLEL: "4"
     volumes:
-      - ./backend/app:/app/app
       - /var/run/docker.sock:/var/run/docker.sock
-      - judge_tmp:/tmp/oj_judge
+    networks: [judge]
     depends_on:
-      - postgres
-      - redis
       - judge_python_image
       - judge_c_image
 
@@ -74,24 +111,26 @@ services:
     build:
       context: ./frontend
     container_name: oj-frontend
-    environment:
-      VITE_API_BASE_URL: http://localhost:8001/api
-    ports:
-      - "5174:5173"
-    volumes:
-      - ./frontend/src:/app/src
-      - ./frontend/index.html:/app/index.html
-      - ./frontend/vite.config.js:/app/vite.config.js
-      - ./frontend/package.json:/app/package.json
+    restart: unless-stopped
+    <<: *hardening
+    read_only: true
+    tmpfs:
+      - /tmp
+    networks:
+      web: {}
+      npm:
+        aliases: [oj-frontend]
     depends_on:
       - backend
 
+  # 채점용 이미지를 빌드하기 위한 서비스입니다. 실행되면 바로 종료됩니다.
   judge_python_image:
     build:
       context: ./judge_runner
       dockerfile: Dockerfile.python
     image: oj-judge-python:latest
     command: ["sh", "-c", "echo judge python image ready"]
+    network_mode: none
 
   judge_c_image:
     build:
@@ -99,7 +138,18 @@ services:
       dockerfile: Dockerfile.c
     image: oj-judge-c:latest
     command: ["sh", "-c", "echo judge c image ready"]
+    network_mode: none
+
+networks:
+  app:
+    internal: true
+  web:
+    internal: true
+  judge:
+    internal: true
+  npm:
+    external: true
+    name: compose_default
 
 volumes:
   postgres_data:
-  judge_tmp:

@@ -11,7 +11,7 @@ from app.core.database import get_db
 from app.models.problem import Problem
 from app.models.testcase import TestCase
 from app.models.user import User
-from app.schemas.testcase import TestCaseBulkCreateItem, TestCaseBulkCreateResult, TestCaseCreate, TestCaseRead
+from app.schemas.testcase import TestCaseBulkCreateItem, TestCaseBulkCreateResult, TestCaseCreate, TestCaseRead, TestCaseUpdate
 
 router = APIRouter(prefix="/problems/{problem_id}/testcases", tags=["testcases"])
 template_router = APIRouter(prefix="/testcase-templates", tags=["testcases"])
@@ -146,6 +146,44 @@ def list_testcases(
 ) -> list[TestCase]:
     _validate_problem(db, problem_id)
     return db.query(TestCase).filter(TestCase.problem_id == problem_id).order_by(TestCase.id.asc()).all()
+
+
+@router.put("/{testcase_id}", response_model=TestCaseRead)
+def update_testcase(
+    problem_id: int,
+    testcase_id: int,
+    payload: TestCaseUpdate,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_admin_user),
+) -> TestCase:
+    _validate_problem(db, problem_id)
+    testcase = db.query(TestCase).filter(TestCase.id == testcase_id, TestCase.problem_id == problem_id).first()
+    if not testcase:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Testcase not found")
+
+    for field, value in payload.model_dump(exclude_none=True).items():
+        setattr(testcase, field, value)
+
+    db.add(testcase)
+    db.commit()
+    db.refresh(testcase)
+    return testcase
+
+
+@router.delete("/{testcase_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_testcase(
+    problem_id: int,
+    testcase_id: int,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_admin_user),
+) -> None:
+    _validate_problem(db, problem_id)
+    testcase = db.query(TestCase).filter(TestCase.id == testcase_id, TestCase.problem_id == problem_id).first()
+    if not testcase:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Testcase not found")
+
+    db.delete(testcase)
+    db.commit()
 
 
 @router.post("/bulk-upload", response_model=TestCaseBulkCreateResult, status_code=status.HTTP_201_CREATED)

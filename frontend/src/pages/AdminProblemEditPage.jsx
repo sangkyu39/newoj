@@ -4,6 +4,8 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import client from "../api/client";
 
 const initialForm = {
+  exam_id: null,
+  display_order: 0,
   title: "",
   description: "",
   input_description: "",
@@ -22,7 +24,33 @@ export default function AdminProblemEditPage() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [savingTestcaseId, setSavingTestcaseId] = useState(null);
+  const [deletingTestcaseId, setDeletingTestcaseId] = useState(null);
   const [deleting, setDeleting] = useState(false);
+  const [exams, setExams] = useState([]);
+  const [examsLoading, setExamsLoading] = useState(true);
+
+  // 시험 목록 조회
+  useEffect(() => {
+    async function fetchExams() {
+      setExamsLoading(true);
+      try {
+        const response = await client.get("/exams", {
+          params: {
+            page: 1,
+            page_size: 100,
+          },
+        });
+        setExams(response.data.items);
+      } catch (err) {
+        console.error("Failed to load exams:", err);
+      } finally {
+        setExamsLoading(false);
+      }
+    }
+
+    fetchExams();
+  }, []);
 
   useEffect(() => {
     async function fetchProblem() {
@@ -32,6 +60,8 @@ export default function AdminProblemEditPage() {
           client.get(`/problems/${problemId}/testcases`),
         ]);
         setForm({
+          exam_id: response.data.exam_id || null,
+          display_order: response.data.display_order ?? 0,
           title: response.data.title,
           description: response.data.description,
           input_description: response.data.input_description,
@@ -56,6 +86,48 @@ export default function AdminProblemEditPage() {
     setForm((prev) => ({ ...prev, [key]: value }));
   }
 
+  function updateTestcase(testcaseId, key, value) {
+    setTestcases((prev) => prev.map((testcase) => (
+      testcase.id === testcaseId ? { ...testcase, [key]: value } : testcase
+    )));
+  }
+
+  async function handleSaveTestcase(testcase) {
+    setSavingTestcaseId(testcase.id);
+    setError("");
+
+    try {
+      const response = await client.put(`/problems/${problemId}/testcases/${testcase.id}`, {
+        input_data: testcase.input_data,
+        output_data: testcase.output_data,
+        is_public: testcase.is_public,
+      });
+      setTestcases((prev) => prev.map((item) => (item.id === testcase.id ? response.data : item)));
+    } catch (err) {
+      setError(err.response?.data?.detail || "테스트케이스를 저장하지 못했습니다.");
+    } finally {
+      setSavingTestcaseId(null);
+    }
+  }
+
+  async function handleDeleteTestcase(testcase) {
+    if (!window.confirm("이 테스트케이스를 삭제하시겠습니까?")) {
+      return;
+    }
+
+    setDeletingTestcaseId(testcase.id);
+    setError("");
+
+    try {
+      await client.delete(`/problems/${problemId}/testcases/${testcase.id}`);
+      setTestcases((prev) => prev.filter((item) => item.id !== testcase.id));
+    } catch (err) {
+      setError(err.response?.data?.detail || "테스트케이스를 삭제하지 못했습니다.");
+    } finally {
+      setDeletingTestcaseId(null);
+    }
+  }
+
   async function handleSubmit(event) {
     event.preventDefault();
     setSaving(true);
@@ -64,6 +136,8 @@ export default function AdminProblemEditPage() {
     try {
       await client.put(`/problems/${problemId}`, {
         ...form,
+        exam_id: form.exam_id ? Number(form.exam_id) : null,
+        display_order: Number(form.display_order),
         title: form.title.trim(),
         time_limit_ms: Number(form.time_limit_ms),
         memory_limit_mb: Number(form.memory_limit_mb),
@@ -105,7 +179,6 @@ export default function AdminProblemEditPage() {
         <div className="panel-header">
           <div>
             <h1 className="section-title">문제 수정</h1>
-            <p className="muted">문제 본문과 테스트케이스를 함께 확인하면서 수정할 수 있습니다.</p>
           </div>
           <div className="button-row">
             <Link className="btn" to={`/problems/${problemId}`}>
@@ -121,10 +194,30 @@ export default function AdminProblemEditPage() {
           <section className="admin-section">
             <h2 className="subsection-title">기본 정보</h2>
             <label>
+              <span className="label">시험</span>
+              <select
+                className="input"
+                value={form.exam_id || ""}
+                onChange={(event) => updateField("exam_id", event.target.value ? Number(event.target.value) : null)}
+                disabled={examsLoading}
+              >
+                <option value="">시험 선택 (선택사항)</option>
+                {exams.map((exam) => (
+                  <option key={exam.id} value={exam.id}>
+                    {exam.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
               <span className="label">제목</span>
               <input className="input" value={form.title} onChange={(event) => updateField("title", event.target.value)} />
             </label>
             <div className="form-grid two">
+              <label>
+                <span className="label">문제 순서</span>
+                <input className="input" type="number" min={0} value={form.display_order} onChange={(event) => updateField("display_order", event.target.value)} />
+              </label>
               <label>
                 <span className="label">시간 제한 (ms)</span>
                 <input className="input" type="number" value={form.time_limit_ms} onChange={(event) => updateField("time_limit_ms", event.target.value)} />
@@ -171,22 +264,66 @@ export default function AdminProblemEditPage() {
             <table className="list-table">
               <thead>
                 <tr>
-                  <th style={{ width: 120 }}>구분</th>
+                  <th style={{ width: 105 }}>공개</th>
                   <th>입력</th>
                   <th>출력</th>
+                  <th style={{ width: 150 }}>작업</th>
                 </tr>
               </thead>
               <tbody>
                 {testcases.length === 0 && (
                   <tr>
-                    <td colSpan={3}>등록된 테스트케이스가 없습니다.</td>
+                    <td colSpan={4}>등록된 테스트케이스가 없습니다.</td>
                   </tr>
                 )}
                 {testcases.map((testcase) => (
                   <tr key={testcase.id}>
-                    <td>{testcase.is_public ? "공개" : "비공개"}</td>
-                    <td><pre>{testcase.input_data}</pre></td>
-                    <td><pre>{testcase.output_data}</pre></td>
+                    <td>
+                      <label className="testcase-visibility">
+                        <input
+                          type="checkbox"
+                          checked={testcase.is_public}
+                          onChange={(event) => updateTestcase(testcase.id, "is_public", event.target.checked)}
+                        />
+                        <span>{testcase.is_public ? "공개" : "비공개"}</span>
+                      </label>
+                    </td>
+                    <td>
+                      <textarea
+                        className="textarea testcase-textarea"
+                        value={testcase.input_data}
+                        onChange={(event) => updateTestcase(testcase.id, "input_data", event.target.value)}
+                        aria-label="테스트케이스 입력"
+                      />
+                    </td>
+                    <td>
+                      <textarea
+                        className="textarea testcase-textarea"
+                        value={testcase.output_data}
+                        onChange={(event) => updateTestcase(testcase.id, "output_data", event.target.value)}
+                        aria-label="테스트케이스 출력"
+                      />
+                    </td>
+                    <td>
+                      <div className="testcase-actions">
+                        <button
+                          className="btn primary"
+                          type="button"
+                          onClick={() => handleSaveTestcase(testcase)}
+                          disabled={savingTestcaseId === testcase.id || deletingTestcaseId === testcase.id}
+                        >
+                          {savingTestcaseId === testcase.id ? "저장 중" : "저장"}
+                        </button>
+                        <button
+                          className="btn danger"
+                          type="button"
+                          onClick={() => handleDeleteTestcase(testcase)}
+                          disabled={savingTestcaseId === testcase.id || deletingTestcaseId === testcase.id}
+                        >
+                          {deletingTestcaseId === testcase.id ? "삭제 중" : "삭제"}
+                        </button>
+                      </div>
+                    </td>
                   </tr>
                 ))}
               </tbody>

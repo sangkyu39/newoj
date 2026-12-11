@@ -13,6 +13,12 @@ class TestCaseCreate(TestCaseBase):
     pass
 
 
+class TestCaseUpdate(BaseModel):
+    input_data: str | None = Field(default=None, max_length=20_000)
+    output_data: str | None = Field(default=None, max_length=20_000)
+    is_public: bool | None = None
+
+
 class TestCaseBulkCreateItem(TestCaseBase):
     case_name: str | None = None
 

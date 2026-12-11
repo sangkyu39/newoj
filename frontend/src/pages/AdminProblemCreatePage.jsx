@@ -1,9 +1,11 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import client, { API_BASE_URL } from "../api/client";
 
 const initialForm = {
+  exam_id: null,
+  display_order: 0,
   title: "",
   description: "",
   input_description: "",
@@ -24,8 +26,32 @@ export default function AdminProblemCreatePage() {
   const [error, setError] = useState("");
   const [bulkFile, setBulkFile] = useState(null);
   const [dragActive, setDragActive] = useState(false);
+  const [exams, setExams] = useState([]);
+  const [examsLoading, setExamsLoading] = useState(true);
   const fileInputRef = useRef(null);
   const navigate = useNavigate();
+
+  // 시험 목록 조회
+  useEffect(() => {
+    async function fetchExams() {
+      setExamsLoading(true);
+      try {
+        const response = await client.get("/exams", {
+          params: {
+            page: 1,
+            page_size: 100,
+          },
+        });
+        setExams(response.data.items);
+      } catch (err) {
+        console.error("Failed to load exams:", err);
+      } finally {
+        setExamsLoading(false);
+      }
+    }
+
+    fetchExams();
+  }, []);
 
   function updateField(key, value) {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -70,6 +96,8 @@ export default function AdminProblemCreatePage() {
 
     try {
       const problemResponse = await client.post("/problems", {
+        exam_id: form.exam_id ? Number(form.exam_id) : null,
+        display_order: Number(form.display_order),
         title: form.title.trim(),
         description: form.description,
         input_description: form.input_description,
@@ -141,10 +169,30 @@ export default function AdminProblemCreatePage() {
           <section className="admin-section">
             <h2 className="subsection-title">기본 정보</h2>
             <label>
+              <span className="label">시험</span>
+              <select
+                className="input"
+                value={form.exam_id || ""}
+                onChange={(event) => updateField("exam_id", event.target.value ? Number(event.target.value) : null)}
+                disabled={examsLoading}
+              >
+                <option value="">시험 선택 (선택사항)</option>
+                {exams.map((exam) => (
+                  <option key={exam.id} value={exam.id}>
+                    {exam.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
               <span className="label">제목</span>
               <input className="input" value={form.title} onChange={(event) => updateField("title", event.target.value)} />
             </label>
             <div className="form-grid two">
+              <label>
+                <span className="label">문제 순서</span>
+                <input className="input" type="number" min={0} value={form.display_order} onChange={(event) => updateField("display_order", event.target.value)} />
+              </label>
               <label>
                 <span className="label">시간 제한 (ms)</span>
                 <input className="input" type="number" value={form.time_limit_ms} onChange={(event) => updateField("time_limit_ms", event.target.value)} />

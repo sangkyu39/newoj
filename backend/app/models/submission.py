@@ -59,6 +59,10 @@ class Submission(Base):
         return self.problem.title if self.problem else None
 
     @property
+    def exam_id(self) -> int | None:
+        return self.problem.exam_id if self.problem else None
+
+    @property
     def username(self) -> str | None:
         return self.user.username if self.user else None
 
